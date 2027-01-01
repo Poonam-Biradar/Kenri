@@ -88,6 +88,7 @@ type WorkerMetrics struct {
 	RenderErrors   atomic.Int64
 	AuthFailures   atomic.Int64
 	Panics         atomic.Int64
+	renderDuration durationHistogram
 }
 
 func (m *WorkerMetrics) recordStatus(status int) {
@@ -124,6 +125,7 @@ func (m *WorkerMetrics) Render() string {
 	for i, class := range statusClasses {
 		fmt.Fprintf(&b, "kenri_worker_requests_by_status_total{status_class=%q} %d\n", class, m.byStatus[i].Load())
 	}
+	m.renderDuration.write(&b)
 	return b.String()
 }
 
@@ -445,17 +447,28 @@ func ResolveTemplatePath(templateRoot, rel string) (string, error) {
 
 // RenderWithIndex renders req using a pre-built TemplateIndex without walking disk per request.
 func RenderWithIndex(idx *TemplateIndex, req RenderRequest) (RenderResponse, error) {
-	if strings.TrimSpace(req.Template) == "" {
-		return RenderResponse{}, errInvalidTemplatePath
-	}
-	if req.Data == nil {
-		return RenderResponse{}, errors.New("data field is required")
+	if err := checkRenderRequest(req); err != nil {
+		return RenderResponse{}, err
 	}
 
 	tpl, err := idx.Lookup(req.Template)
 	if err != nil {
 		return RenderResponse{}, err
 	}
+	return renderTemplate(tpl, req)
+}
+
+func checkRenderRequest(req RenderRequest) error {
+	if strings.TrimSpace(req.Template) == "" {
+		return errInvalidTemplatePath
+	}
+	if req.Data == nil {
+		return errors.New("data field is required")
+	}
+	return nil
+}
+
+func renderTemplate(tpl FormTemplate, req RenderRequest) (RenderResponse, error) {
 	if req.Version != "" && tpl.Version != req.Version {
 		return RenderResponse{}, fmt.Errorf("%w: template is %s", errVersionMismatch, tpl.Version)
 	}
@@ -483,13 +496,23 @@ func RenderWithIndex(idx *TemplateIndex, req RenderRequest) (RenderResponse, err
 	}, nil
 }
 
-// RenderPacket validates the request, builds an index for templateRoot, and maps fields.
+// RenderPacket validates the request, loads only the requested template, and maps fields.
 func RenderPacket(templateRoot string, req RenderRequest) (RenderResponse, error) {
-	idx, err := BuildTemplateIndex(templateRoot)
+	if err := checkRenderRequest(req); err != nil {
+		return RenderResponse{}, err
+	}
+	path, err := ResolveTemplatePath(templateRoot, req.Template)
 	if err != nil {
 		return RenderResponse{}, err
 	}
-	return RenderWithIndex(idx, req)
+	if !strings.EqualFold(filepath.Ext(path), ".json") {
+		return RenderResponse{}, errTemplateNotFound
+	}
+	tpl, err := readTemplateFile(path)
+	if err != nil {
+		return RenderResponse{}, err
+	}
+	return renderTemplate(tpl, req)
 }
 
 func authorizeBearer(expectedToken, header string) bool {
@@ -622,6 +645,8 @@ func NewMuxWithConfig(cfg WorkerConfig) http.Handler {
 			return
 		}
 		metrics.RenderRequests.Add(1)
+		start := time.Now()
+		defer func() { metrics.renderDuration.observe(time.Since(start)) }()
 
 		if !isJSONContentType(r.Header.Get("Content-Type")) {
 			metrics.RenderErrors.Add(1)

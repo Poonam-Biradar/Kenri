@@ -13,8 +13,11 @@ import (
 
 const requestIDHeader = "X-Request-Id"
 
-var validRequestID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+var validRequestID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
+// callerRequestID returns the caller's X-Request-Id if exactly one valid value
+// (at most 64 characters) was sent, else "". A valid ID is echoed in the
+// response header; otherwise the header carries the worker-generated ID.
 func callerRequestID(r *http.Request) string {
 	if ids := r.Header.Values(requestIDHeader); len(ids) == 1 && validRequestID.MatchString(ids[0]) {
 		return ids[0]

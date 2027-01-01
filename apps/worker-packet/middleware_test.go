@@ -192,10 +192,10 @@ func TestWorkerRequestID(t *testing.T) {
 		echo bool
 	}{
 		{"valid", []string{"trace_42.a-B"}, true},
-		{"limit", []string{strings.Repeat("a", 128)}, true},
+		{"limit", []string{strings.Repeat("a", 64)}, true},
 		{"missing", nil, false},
 		{"duplicate", []string{"first", "second"}, false},
-		{"oversized", []string{strings.Repeat("b", 129)}, false},
+		{"oversized", []string{strings.Repeat("b", 65)}, false},
 		{"injection", []string{"bad\r\nstatus=200"}, false},
 		{"spaces", []string{"bad id"}, false},
 	} {
